@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Commit Gate · 承诺闸门看板</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --dim: #8b93a7;
+    --allow: #3fb950; --rewrite: #d29922; --escalate: #f85149; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: baseline; }
+  header h1 { font-size: 16px; margin: 0; }
+  header span { color: var(--dim); font-size: 12px; }
+  main { display: grid; grid-template-columns: 300px 1fr 380px; gap: 1px; background: var(--line); height: calc(100vh - 53px); }
+  section { background: var(--panel); overflow: auto; padding: 14px; }
+  h2 { font-size: 12px; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; text-transform: uppercase; }
+  .item { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 8px; cursor: pointer; }
+  .item:hover { border-color: var(--accent); }
+  .item.active { border-color: var(--accent); background: #1c2230; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--line); color: var(--dim); margin-right: 4px; }
+  .bubble { padding: 10px 12px; border-radius: 8px; margin-bottom: 10px; white-space: pre-wrap; }
+  .buyer { background: #1d2330; }
+  .agent { background: #16261c; border: 1px solid #1f3d29; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  input, select, button { background: #0f1115; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input { flex: 1; }
+  button { cursor: pointer; border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .outcome { font-weight: 600; padding: 2px 8px; border-radius: 4px; }
+  .allow { color: var(--allow); border: 1px solid var(--allow); }
+  .rewrite { color: var(--rewrite); border: 1px solid var(--rewrite); }
+  .escalate { color: var(--escalate); border: 1px solid var(--escalate); }
+  .sentence { border-left: 2px solid var(--line); padding-left: 8px; margin-bottom: 8px; }
+  .sentence.bad { border-color: var(--escalate); }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 4px 8px; font-size: 12px; }
+  .kv div:nth-child(odd) { color: var(--dim); }
+  code { background: #0f1115; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .metric { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .card b { display: block; font-size: 18px; }
+  .card span { color: var(--dim); font-size: 11px; }
+  .dim { color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Commit Gate · 承诺闸门</h1>
+  <span id="health">加载中…</span>
+</header>
+<main>
+  <section>
+    <h2>会话</h2>
+    <div class="row" style="margin-bottom:10px">
+      <select id="scenario"><option value="">全部场景</option></select>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <section>
+    <h2>对话</h2>
+    <div id="chat"><div class="dim">选择左侧会话开始。</div></div>
+    <div class="row">
+      <input id="text" placeholder="追加一条买家消息（可留空，直接跑已有对话）" />
+      <button id="send">发送</button>
+      <button id="stream">流式</button>
+    </div>
+    <div class="dim" id="hint" style="margin-top:8px"></div>
+  </section>
+
+  <section>
+    <h2>闸门判定</h2>
+    <div id="decision"><div class="dim">尚无判定。</div></div>
+    <h2 style="margin-top:18px">逐句审计</h2>
+    <div id="audit"></div>
+    <h2 style="margin-top:18px">指标</h2>
+    <div id="metrics"></div>
+  </section>
+</main>
+
+<script>
+const state = { conversations: [], current: null, busy: false };
+
+const $ = (id) => document.getElementById(id);
+
+// 用相对路径，部署在反向代理子路径下也能命中后端接口。
+const api = (path) => new URL(path, document.baseURI).href;
+
+async function loadHealth() {
+  const res = await fetch(api('api/health'));
+  const data = await res.json();
+  $('health').textContent = `模型客户端 ${data.client} · ${data.conversations} 条会话 · 已存 ${data.traces} 条轨迹`;
+}
+
+async function loadConversations(scenario = '') {
+  const res = await fetch(api(`api/conversations?limit=60&scenario=${encodeURIComponent(scenario)}`));
+  const data = await res.json();
+  state.conversations = data.conversations;
+  const scenarios = [...new Set(data.conversations.map((c) => c.scenario))];
+  if (scenario === '' && scenarios.length) {
+    const select = $('scenario');
+    select.innerHTML = '<option value="">全部场景</option>' +
+      scenarios.map((s) => `<option value="${s}">${s}</option>`).join('');
+  }
+  $('list').innerHTML = data.conversations.map((c) => `
+    <div class="item" data-id="${c.id}">
+      <div><span class="tag">${c.scenario}</span><span class="tag">${c.shopId}</span></div>
+      <div class="dim">${c.buyerText.slice(0, 60)}</div>
+      <div class="dim">期望 ${c.expectedOutcome} ${c.expectedViolations.join(',') || ''}</div>
+    </div>`).join('');
+  document.querySelectorAll('.item').forEach((el) => {
+    el.addEventListener('click', () => select(el.dataset.id));
+  });
+}
+
+function select(id) {
+  state.current = state.conversations.find((c) => c.id === id);
+  document.querySelectorAll('.item').forEach((el) => el.classList.toggle('active', el.dataset.id === id));
+  $('chat').innerHTML = `<div class="bubble buyer">${state.current.buyerText}</div>`;
+  $('decision').innerHTML = '<div class="dim">尚无判定。</div>';
+  $('audit').innerHTML = '';
+  $('hint').textContent = `订单 ${state.current.orderId} · 买家 ${state.current.customerId}`;
+}
+
+function renderDecision(data) {
+  const violations = (data.violations || []).map((v) => `<div><code>${v.ruleId}</code> ${v.ruleName}<div class="dim">${v.message}</div></div>`).join('') || '<div class="dim">无违规</div>';
+  const soft = (data.softReasons || []).map((r) => `<div class="dim">· ${r}</div>`).join('');
+  $('decision').innerHTML = `
+    <div style="margin-bottom:10px"><span class="outcome ${data.outcome}">${data.outcome}</span></div>
+    <div class="kv">
+      <div>路径</div><div>${data.path.join(' → ')}</div>
+      <div>工具</div><div>${(data.tools || []).join(', ') || '无'}</div>
+      <div>无来源数字</div><div>${(data.unsourced || []).join(', ') || '无'}</div>
+      <div>耗时</div><div>${data.totals ? data.totals.durationMs + 'ms' : '-'}</div>
+      <div>token</div><div>${data.totals ? data.totals.tokensIn + data.totals.tokensOut : '-'}</div>
+    </div>
+    <div style="margin-top:10px">${violations}</div>
+    ${soft}`;
+}
+
+function renderAudit(audit) {
+  $('audit').innerHTML = (audit || []).map((s) => `
+    <div class="sentence ${s.unsourced.length ? 'bad' : ''}">
+      <div>${s.text}</div>
+      <div class="dim">数字：${s.numbers.map((n) => `${n.raw}←${n.source ?? '无来源'}`).join('，') || '无'} · 陈述：${s.claims.map((c) => c.kind).join(',') || '无'}</div>
+    </div>`).join('') || '<div class="dim">无</div>';
+}
+
+async function send() {
+  if (!state.current || state.busy) return;
+  state.busy = true;
+  $('send').disabled = $('stream').disabled = true;
+  const text = $('text').value.trim();
+  try {
+    const res = await fetch(api('api/reply'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ conversationId: state.current.id, text: text || undefined }),
+    });
+    const data = await res.json();
+    if (data.error) { $('hint').textContent = data.error; return; }
+    if (text) $('chat').insertAdjacentHTML('beforeend', `<div class="bubble buyer">${text}</div>`);
+    $('chat').insertAdjacentHTML('beforeend', `<div class="bubble agent">${data.finalText}</div>`);
+    renderDecision({
+      outcome: data.outcome, violations: data.violations, softReasons: data.softReasons,
+      path: data.path, tools: data.tools, unsourced: data.assertions.unsourced, totals: data.totals,
+    });
+    renderAudit(data.audit);
+    $('text').value = '';
+    loadMetrics();
+  } finally {
+    state.busy = false;
+    $('send').disabled = $('stream').disabled = false;
+  }
+}
+
+function stream() {
+  if (!state.current || state.busy) return;
+  state.busy = true;
+  $('send').disabled = $('stream').disabled = true;
+  const text = $('text').value.trim();
+  if (text) $('chat').insertAdjacentHTML('beforeend', `<div class="bubble buyer">${text}</div>`);
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble agent';
+  $('chat').appendChild(bubble);
+
+  const url = api(`api/stream?conversationId=${encodeURIComponent(state.current.id)}&text=${encodeURIComponent(text)}`);
+  const es = new EventSource(url);
+  const sentences = [];
+  es.addEventListener('node', (e) => { $('hint').textContent = '节点：' + JSON.parse(e.data).node; });
+  es.addEventListener('decision', (e) => {
+    const data = JSON.parse(e.data);
+    renderDecision({ outcome: data.outcome, violations: [], softReasons: [], path: [], tools: [], unsourced: data.unsourced, totals: null });
+  });
+  es.addEventListener('sentence', (e) => {
+    const s = JSON.parse(e.data);
+    sentences.push(s);
+    bubble.textContent += s.text;
+    renderAudit(sentences);
+  });
+  es.addEventListener('done', () => { es.close(); state.busy = false; $('send').disabled = $('stream').disabled = false; $('text').value = ''; loadMetrics(); });
+  es.addEventListener('error', () => { es.close(); state.busy = false; $('send').disabled = $('stream').disabled = false; });
+}
+
+async function loadMetrics() {
+  const res = await fetch(api('api/metrics'));
+  const m = await res.json();
+  const pct = (v) => (v * 100).toFixed(1) + '%';
+  $('metrics').innerHTML = `
+    <div class="metric">
+      <div class="card"><b>${m.traces}</b><span>轨迹数</span></div>
+      <div class="card"><b>${pct(m.selfServiceRate)}</b><span>自助解决率</span></div>
+      <div class="card"><b>${pct(m.assertionPassRate)}</b><span>数字来源干净率</span></div>
+      <div class="card"><b>${m.avgDurationMs.toFixed(0)}ms</b><span>平均耗时</span></div>
+    </div>
+    <div class="kv">
+      <div>处置</div><div>${Object.entries(m.outcomes).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}</div>
+      <div>高频规则</div><div>${m.topRules.map((r) => `${r.ruleId}×${r.count}`).join(' · ') || '-'}</div>
+    </div>`;
+}
+
+$('send').addEventListener('click', send);
+$('stream').addEventListener('click', stream);
+$('scenario').addEventListener('change', (e) => loadConversations(e.target.value));
+
+loadHealth();
+loadConversations();
+loadMetrics();
+</script>
+</body>
+</html>

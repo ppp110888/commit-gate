@@ -1,0 +1,9 @@
+node_modules
+reports
+test
+.git
+.gitignore
+.env
+*.log
+data/traces.jsonl
+data/ledger.jsonl
